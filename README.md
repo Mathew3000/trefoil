@@ -1,4 +1,6 @@
-# Rad Pro live monitor
+# ☢ Trefoil
+
+**Open it: https://mathew3000.github.io/trefoil/**
 
 A single-page viewer for Geiger counters running [Rad Pro](https://github.com/Gissio/radpro):
 live dose rate with its 95 % confidence interval, average since connecting, a graph and CSV logging.

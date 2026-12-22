@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rad Pro live monitor</title>
+<title>Trefoil · live radiation monitor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2231%22%20fill%3D%22%23f5c518%22/%3E%3Cg%20fill%3D%22%23141200%22%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%225%22/%3E%3Cpath%20transform%3D%22rotate%280%2032%2032%29%22%20d%3D%22M43.50%2012.08A23%2023%200%200%200%2020.50%2012.08L28.00%2025.07A8%208%200%200%201%2036.00%2025.07Z%22/%3E%3Cpath%20transform%3D%22rotate%28120%2032%2032%29%22%20d%3D%22M43.50%2012.08A23%2023%200%200%200%2020.50%2012.08L28.00%2025.07A8%208%200%200%201%2036.00%2025.07Z%22/%3E%3Cpath%20transform%3D%22rotate%28240%2032%2032%29%22%20d%3D%22M43.50%2012.08A23%2023%200%200%200%2020.50%2012.08L28.00%2025.07A8%208%200%200%201%2036.00%2025.07Z%22/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root{color-scheme:light dark;
   --page:#f4f4f1;--card:#fcfcfb;--line:#e6e5e0;--grid:#e1e0d9;
@@ -62,7 +63,8 @@ th{color:var(--muted);font-weight:500;font-size:12px}
 </head>
 <body>
 <header>
-  <div><h1>Radiation monitor</h1><div class="sub" id="device">Waiting for device…</div></div>
+  <svg width="36" height="36" aria-hidden="true" viewBox="0 0 64 64"><circle cx="32" cy="32" r="31" fill="#f5c518"/><g fill="#141200"><circle cx="32" cy="32" r="5"/><path transform="rotate(0 32 32)" d="M43.50 12.08A23 23 0 0 0 20.50 12.08L28.00 25.07A8 8 0 0 1 36.00 25.07Z"/><path transform="rotate(120 32 32)" d="M43.50 12.08A23 23 0 0 0 20.50 12.08L28.00 25.07A8 8 0 0 1 36.00 25.07Z"/><path transform="rotate(240 32 32)" d="M43.50 12.08A23 23 0 0 0 20.50 12.08L28.00 25.07A8 8 0 0 1 36.00 25.07Z"/></g></svg>
+  <div><h1>Trefoil</h1><div class="sub" id="device">Waiting for device…</div></div>
   <button class="primary" id="connectBtn" style="margin-left:auto">Connect</button>
   <div class="pill" id="conn" style="margin-left:0"><span class="dot"></span><span id="connText">Connecting</span></div>
 </header>
