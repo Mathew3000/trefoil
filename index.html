@@ -68,7 +68,8 @@ th{color:var(--muted);font-weight:500;font-size:12px}
 <header>
   <svg width="36" height="36" aria-hidden="true" viewBox="0 0 64 64"><circle cx="32" cy="32" r="31" fill="#f5c518"/><g fill="#141200"><circle cx="32" cy="32" r="5"/><path transform="rotate(0 32 32)" d="M43.50 12.08A23 23 0 0 0 20.50 12.08L28.00 25.07A8 8 0 0 1 36.00 25.07Z"/><path transform="rotate(120 32 32)" d="M43.50 12.08A23 23 0 0 0 20.50 12.08L28.00 25.07A8 8 0 0 1 36.00 25.07Z"/><path transform="rotate(240 32 32)" d="M43.50 12.08A23 23 0 0 0 20.50 12.08L28.00 25.07A8 8 0 0 1 36.00 25.07Z"/></g></svg>
   <div><h1>Trefoil</h1><div class="sub" id="device">Waiting for device…</div></div>
-  <button class="primary" id="connectBtn" style="margin-left:auto">Connect</button>
+  <button class="primary" id="connectBtn" style="margin-left:auto">Connect USB</button>
+  <button class="primary" id="bleBtn">Connect Bluetooth</button>
   <div class="pill" id="conn" style="margin-left:0"><span class="dot"></span><span id="connText">Connecting</span></div>
 </header>
 
@@ -266,9 +267,10 @@ function showStatus(){
   const c=status.connected;
   $('conn').classList.toggle('on',c);
   $('connText').textContent=c?'Live':wanted?'Reconnecting':'Not connected';
-  $('connectBtn').textContent=wanted?'Disconnect':'Connect';
-  $('device').textContent=status.device?`${status.device} · tube ${status.tube}`:'Rad Pro Geiger counters over USB';
-  if(!data.length)$('empty').textContent=status.error||(wanted?'Waiting for the first readings…':'Plug in the counter and press Connect. Your data stays in this browser.');
+  $('connectBtn').textContent=wanted?'Disconnect':'Connect USB';
+  $('bleBtn').hidden=wanted||!navigator.bluetooth;
+  $('device').textContent=status.device?`${status.device} · tube ${status.tube}`:'Rad Pro Geiger counters over USB or Bluetooth';
+  if(!data.length)$('empty').textContent=status.error||(wanted?'Waiting for the first readings…':'Plug in the counter and connect over USB, or use Bluetooth with a bridge. Your data stays in this browser.');
   else if(status.error)$('connText').textContent=status.error;
   $('batt').textContent=status.battery!=null?status.battery.toFixed(2):'–';
   $('logBtn').textContent=status.logging?'Stop logging':'Log to file…';
@@ -323,7 +325,7 @@ ticker.onmessage=e=>{waits.get(e.data)?.();waits.delete(e.data)};
 const sleep=ms=>new Promise(r=>{waits.set(++waitId,r);ticker.postMessage([waitId,ms])});
 
 const USB_IDS=[0x1a86,0x0483,0x10c4];
-let wanted=false, writer=null, waiter=null, onData=null, memWanted=false, deadTime=0, lastN=19, recent=[], start=null;
+let wanted=false, link=null, bleDevice=null, waiter=null, onData=null, memWanted=false, deadTime=0, lastN=19, recent=[], start=null;
 
 async function ask(cmd,idle=1500,progress){
   const reply=await new Promise(resolve=>{
@@ -331,30 +333,68 @@ async function ask(cmd,idle=1500,progress){
     const done=v=>{clearTimeout(timer);waiter=onData=null;resolve(v)};
     waiter=done;
     onData=n=>{clearTimeout(timer);timer=setTimeout(()=>done(null),idle);progress?.(n)};
-    writer.write(new TextEncoder().encode(cmd+'\r\n')).catch(()=>done(null));
+    link.write(new TextEncoder().encode(cmd+'\r\n')).catch(()=>done(null));
   });
   if(!reply?.startsWith('OK'))throw new Error(`${cmd}: ${reply??'no reply'}`);
   return reply.slice(2).trim();
 }
 
-async function readLines(reader){
+// collects received text into lines
+function lineSplitter(){
   const dec=new TextDecoder(); let buf='';
-  try{
-    for(;;){
-      const {value,done}=await reader.read(); if(done)break;
-      buf+=dec.decode(value,{stream:true}); onData?.(buf.length);
-      for(let i;(i=buf.indexOf('\n'))>=0;){const l=buf.slice(0,i).trim();buf=buf.slice(i+1);waiter?.(l)}
-    }
-  }catch(e){}finally{waiter?.(null)}
+  return bytes=>{
+    buf+=dec.decode(bytes,{stream:true}); onData?.(buf.length);
+    for(let i;(i=buf.indexOf('\n'))>=0;){const l=buf.slice(0,i).trim();buf=buf.slice(i+1);waiter?.(l)}
+  };
 }
 
-async function session(){
+// a link is {write(bytes), close()}
+async function openUsb(){
   const port=(await navigator.serial.getPorts()).find(p=>USB_IDS.includes(p.getInfo().usbVendorId));
   if(!port)throw new Error('Counter not found. Is it plugged in?');
   try{await port.open({baudRate:115200})}
   catch(e){throw new Error('Could not open the port. Is another program or tab using it?')}
-  const reader=port.readable.getReader(); writer=port.writable.getWriter();
-  const reading=readLines(reader);
+  const reader=port.readable.getReader(), writer=port.writable.getWriter(), feed=lineSplitter();
+  const reading=(async()=>{
+    try{for(;;){const {value,done}=await reader.read(); if(done)break; feed(value)}}
+    catch(e){}finally{waiter?.(null)}
+  })();
+  return {write:bytes=>writer.write(bytes),async close(){
+    await reader.cancel().catch(()=>{}); await reading; reader.releaseLock();
+    writer.releaseLock(); await port.close().catch(()=>{});
+  }};
+}
+
+// Nordic UART service
+const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e', NUS_TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+async function openBle(){
+  let rx, tx;
+  const feed=lineSplitter(), received=e=>feed(e.target.value), lost=()=>waiter?.(null);
+  try{
+    const service=await (await bleDevice.gatt.connect()).getPrimaryService(NUS);
+    rx=await service.getCharacteristic(NUS_RX); tx=await service.getCharacteristic(NUS_TX);
+    tx.addEventListener('characteristicvaluechanged',received);
+    await tx.startNotifications();
+  }catch(e){bleDevice.gatt.disconnect();throw new Error('Could not reach the bridge. Is it powered and in range?')}
+  bleDevice.addEventListener('gattserverdisconnected',lost);
+  // Bluetooth allows one GATT operation at a time, and a reply can arrive before the
+  // request's last chunk is acknowledged, so writes have to queue up
+  let queue=Promise.resolve();
+  return {
+    write(bytes){
+      const sent=queue.then(async()=>{for(let i=0;i<bytes.length;i+=20)await rx.writeValueWithResponse(bytes.slice(i,i+20))});
+      queue=sent.catch(()=>{});
+      return sent;
+    },
+    async close(){
+      tx.removeEventListener('characteristicvaluechanged',received);
+      bleDevice.removeEventListener('gattserverdisconnected',lost);
+      bleDevice.gatt.disconnect();
+    }};
+}
+
+async function session(){
+  link=await (bleDevice?openBle():openUsb());
   try{
     const id=(await ask('GET deviceId')).split(';');
     setStatus({device:id.slice(0,2).join(' · '),tube:await ask('GET tubeType'),
@@ -371,8 +411,7 @@ async function session(){
     }
   }finally{
     memWanted=false; status.reading=false;
-    await reader.cancel().catch(()=>{}); await reading; reader.releaseLock();
-    writer.releaseLock(); await port.close().catch(()=>{});
+    await link.close();
   }
 }
 
@@ -436,10 +475,21 @@ function download(name,parts){
   a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 $('dlBtn').onclick=()=>download(fileName(),[HEADER,...data.map(csvRow)]);
+function begin(device){
+  // readings from a different connection must not mix into the session average or the memory view
+  bleDevice=device; recent=[]; data=[]; history=[]; $('memBody').hidden=$('memRange').hidden=$('memCsv').hidden=true;
+  status.device=null; wanted=true; showStatus(); run();
+}
 $('connectBtn').onclick=async()=>{
   if(wanted){wanted=false;return}
   try{await navigator.serial.requestPort({filters:USB_IDS.map(usbVendorId=>({usbVendorId}))})}catch(e){return}
-  wanted=true; showStatus(); run();
+  begin(null);
+};
+$('bleBtn').onclick=async()=>{
+  let device;
+  try{device=await navigator.bluetooth.requestDevice({filters:[{services:[NUS]}]})}
+  catch(e){if(e.name!=='NotFoundError')setStatus({error:e.message});return}
+  begin(device);
 };
 $('memBtn').onclick=()=>{memWanted=true;status.reading=true;showStatus()};
 $('memRange').onclick=e=>{const b=e.target.closest('button');if(!b)return;
@@ -456,7 +506,7 @@ $('memCsv').onclick=()=>{
 addEventListener('beforeunload',e=>{if(wanted||status.logging)e.preventDefault()});
 if(!navigator.serial){
   $('connectBtn').disabled=true;
-  setStatus({error:'This browser has no Web Serial support. Use Chrome or Edge on a computer.'});
+  if(!navigator.bluetooth)setStatus({error:'This browser has neither Web Serial nor Web Bluetooth. Use Chrome or Edge.'});
 }
 if(!window.showSaveFilePicker)$('logBtn').hidden=true;
 showStatus();

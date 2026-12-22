@@ -1,0 +1,242 @@
+diff --git a/platform.io/platformio.ini b/platform.io/platformio.ini
+index 222ee98..b6aa4dd 100644
+--- a/platform.io/platformio.ini
++++ b/platform.io/platformio.ini
+@@ -4328,3 +4328,10 @@ build_flags =
+     -DFONT_MEDIUM='"fonts/font_medium_zh_CN_color_24.h"'
+     -DFONT_LARGE='"fonts/font_large_color_84.h"'
+     -DFONT_SYMBOLS='"fonts/font_symbols_color.h"'
++
++; FS-5000 with a Bluetooth bridge on the SPI flash pads (see stm32_comm.c)
++[env:bosean-fs5000-en-bridge]
++extends = env:bosean-fs5000-en
++build_flags =
++    ${env:bosean-fs5000-en.build_flags}
++    -DBLE_BRIDGE
+diff --git a/platform.io/src/peripherals/comm.c b/platform.io/src/peripherals/comm.c
+index 0463c3d..2fef6d0 100644
+--- a/platform.io/src/peripherals/comm.c
++++ b/platform.io/src/peripherals/comm.c
+@@ -625,6 +625,9 @@ void updateComm(void)
+     // Update comm state
+ #if defined(DATA_MODE)
+     bool commShouldBeOpen = settings.dataMode;
++#elif defined(BLE_BRIDGE)
++    // The bridge also talks to the device on battery
++    bool commShouldBeOpen = isUSBPowered() || isPoweredOn();
+ #else
+     bool commShouldBeOpen = isUSBPowered();
+ #endif
+diff --git a/platform.io/src/stm32/stm32_comm.c b/platform.io/src/stm32/stm32_comm.c
+index 552e467..64b62c6 100644
+--- a/platform.io/src/stm32/stm32_comm.c
++++ b/platform.io/src/stm32/stm32_comm.c
+@@ -24,8 +24,119 @@
+ 
+ #if defined(USART_INTERFACE)
+ 
++#if defined(BLE_BRIDGE)
++
++// Without USB power, the protocol runs over SPI2 (slave) on the pads of the
++// external flash, for a Bluetooth bridge: PB13 SCK, PB14 MISO, PB15 MOSI,
++// mode 0. PB12 holds the flash deselected. There is no chip select: the master
++// sends the request, then clocks zeros until the reply's line ending, and
++// stays quiet between exchanges, which lets the slave realign its bit counter.
++
++#define SPI_REALIGN_TICKS (SYSTICK_FREQUENCY / 10)
++#define SPI_ABANDON_TICKS SYSTICK_FREQUENCY
++
++static bool commOverSPI;
++static volatile uint32_t spiReceiveTick;
++static uint32_t spiRealignTick;
++
++static void startSPI(void)
++{
++    set_bits(RCC->APB1RSTR1, RCC_APB1RSTR1_SPI2RST);
++    clear_bits(RCC->APB1RSTR1, RCC_APB1RSTR1_SPI2RST);
++
++    // Slave, software slave management (always selected), mode 0, MSB first
++    SPI2->CR1 = SPI_CR1_SSM;
++    // 8-bit data, receive interrupt after each byte
++    SPI2->CR2 = (0b0111 << SPI_CR2_DS_Pos) | SPI_CR2_FRXTH | SPI_CR2_RXNEIE;
++    set_bits(SPI2->CR1, SPI_CR1_SPE);
++
++    *(__IO uint8_t *)&SPI2->DR = 0;
++}
++
++static void openSPI(void)
++{
++    set_bits(RCC->APB1ENR1, RCC_APB1ENR1_SPI2EN);
++
++    gpio_set(GPIOB, 12);
++    gpio_setup_output(GPIOB, 12, GPIO_OUTPUTTYPE_PUSHPULL, GPIO_OUTPUTSPEED_2MHZ, GPIO_PULL_FLOATING);
++
++    gpio_setup_af(GPIOB, 13, GPIO_OUTPUTTYPE_PUSHPULL, GPIO_OUTPUTSPEED_2MHZ, GPIO_PULL_PULLDOWN, GPIO_AF5);
++    gpio_setup_af(GPIOB, 14, GPIO_OUTPUTTYPE_PUSHPULL, GPIO_OUTPUTSPEED_2MHZ, GPIO_PULL_FLOATING, GPIO_AF5);
++    gpio_setup_af(GPIOB, 15, GPIO_OUTPUTTYPE_PUSHPULL, GPIO_OUTPUTSPEED_2MHZ, GPIO_PULL_PULLDOWN, GPIO_AF5);
++
++    clearComm(true);
++
++    spiReceiveTick = spiRealignTick = currentTick;
++    startSPI();
++
++    nvic_set_priority(SPI2_IRQn, 0x40);
++    NVIC_EnableIRQ(SPI2_IRQn);
++}
++
++static void closeSPI(void)
++{
++    NVIC_DisableIRQ(SPI2_IRQn);
++    clear_bits(SPI2->CR1, SPI_CR1_SPE);
++
++    gpio_setup_analog(GPIOB, 13, GPIO_PULL_FLOATING);
++    gpio_setup_analog(GPIOB, 14, GPIO_PULL_FLOATING);
++    gpio_setup_analog(GPIOB, 15, GPIO_PULL_FLOATING);
++
++    clear_bits(RCC->APB1ENR1, RCC_APB1ENR1_SPI2EN);
++
++    clearComm(false);
++}
++
++void SPI2_IRQHandler(void)
++{
++    while (SPI2->SR & SPI_SR_RXNE)
++    {
++        char c = *(__IO uint8_t *)&SPI2->DR;
++        char reply = 0;
++
++        spiReceiveTick = currentTick;
++
++        if (comm.state == COMM_RX)
++        {
++            // Zeros only clock out the reply
++            if (c != '\0')
++                receiveCommChar(c);
++        }
++        else if (comm.state == COMM_TX)
++        {
++            reply = comm.buffer[comm.bufferIndex++];
++            if (reply == '\0')
++                endCommTransmit();
++        }
++
++        *(__IO uint8_t *)&SPI2->DR = reply;
++    }
++
++    if (SPI2->SR & SPI_SR_OVR)
++    {
++        // Reading DR then SR clears the flag; characters were lost
++        (void)SPI2->DR;
++        (void)SPI2->SR;
++
++        if (comm.state == COMM_RX)
++            invalidateCommCommand();
++    }
++}
++
++#endif
++
+ void openComm(void)
+ {
++#if defined(BLE_BRIDGE)
++    commOverSPI = !isUSBPowered();
++    if (commOverSPI)
++    {
++        openSPI();
++
++        return;
++    }
++#endif
++
+     // RCC
+     rcc_reset_usart(USART_INTERFACE);
+     rcc_enable_usart(USART_INTERFACE);
+@@ -52,6 +163,15 @@ void openComm(void)
+ 
+ void closeComm(void)
+ {
++#if defined(BLE_BRIDGE)
++    if (commOverSPI)
++    {
++        closeSPI();
++
++        return;
++    }
++#endif
++
+     // USART
+     NVIC_DisableIRQ(USART_IRQ);
+ 
+@@ -83,6 +203,12 @@ void transmitComm(void)
+ 
+     comm.state = COMM_TX;
+ 
++#if defined(BLE_BRIDGE)
++    // The SPI interrupt sends as the master clocks
++    if (commOverSPI)
++        return;
++#endif
++
+     usart_enable_transmit_interrupt(USART_INTERFACE);
+ }
+ 
+@@ -606,6 +732,42 @@ void initCommHardware(void)
+ 
+ void pollComm(void)
+ {
++#if defined(BLE_BRIDGE)
++    if (!comm.open)
++        return;
++
++    // USB plugged or unplugged: change transport
++    if (commOverSPI == isUSBPowered())
++    {
++        closeComm();
++        openComm();
++
++        return;
++    }
++
++    if (!commOverSPI)
++        return;
++
++    NVIC_DisableIRQ(SPI2_IRQn);
++
++    uint32_t now = currentTick;
++    uint32_t idle = now - spiReceiveTick;
++
++    // The master gave up: drop the exchange, so logging resumes
++    if ((idle > SPI_ABANDON_TICKS) &&
++        ((comm.state != COMM_RX) || (comm.bufferIndex != 0)))
++        clearComm(true);
++
++    // Discard stray clock edges while the bus is quiet
++    if ((idle > SPI_REALIGN_TICKS) &&
++        ((now - spiRealignTick) > SPI_REALIGN_TICKS))
++    {
++        spiRealignTick = now;
++        startSPI();
++    }
++
++    NVIC_EnableIRQ(SPI2_IRQn);
++#endif
+ }
+ 
+ #endif
+diff --git a/platform.io/src/system/system.h b/platform.io/src/system/system.h
+index 9fe2553..7209ef3 100644
+--- a/platform.io/src/system/system.h
++++ b/platform.io/src/system/system.h
+@@ -15,7 +15,12 @@
+ 
+ #define FIRMWARE_AUTHOR "Gissio"
+ #define FIRMWARE_NAME "Rad Pro"
++#if !defined(BLE_BRIDGE)
+ #define FIRMWARE_VERSION "3.2"
++#else
++// Modified build with the Bluetooth bridge link, not an official release
++#define FIRMWARE_VERSION "3.2-bt"
++#endif
+ #define SETTINGS_VERSION {'R','a','d','P','r','o','3','1'}
+ 
+ void initGPIO(void);
