@@ -23,11 +23,14 @@ h1{font-size:18px;font-weight:600;letter-spacing:-.01em}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--bad)}
 .on .dot{background:var(--good)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px}
-.tiles{display:grid;grid-template-columns:1.8fr 1.5fr 1fr 1fr 1fr;gap:12px;margin-bottom:12px}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:12px}
 .tile{padding:18px 20px}
 .label{color:var(--muted);font-size:12px;font-weight:500}
 .value{font-size:30px;font-weight:600;letter-spacing:-.02em;margin-top:4px}
-.tile:first-child .value{font-size:56px;line-height:1.1}
+.tile.big .value{font-size:42px;line-height:1.15}
+.memory{margin-top:12px}
+.stats{display:flex;gap:12px 36px;flex-wrap:wrap;margin:4px 0 14px}
+.stats .value{font-size:24px}
 .pm{font-size:18px;font-weight:600;color:var(--series);margin-left:10px;letter-spacing:0;white-space:nowrap}
 .unit{font-size:14px;font-weight:500;color:var(--ink2);margin-left:6px;letter-spacing:0}
 .note{color:var(--muted);font-size:12px;margin-top:2px}
@@ -57,8 +60,8 @@ table{width:100%;border-collapse:collapse;margin-top:10px;font-variant-numeric:t
 th,td{text-align:right;padding:4px 8px;border-bottom:1px solid var(--line)}
 th:first-child,td:first-child{text-align:left}
 th{color:var(--muted);font-weight:500;font-size:12px}
-@media (max-width:1100px){.tiles{grid-template-columns:1fr 1fr 1fr}.tile:first-child,.tile:nth-child(2){grid-column:span 3}}
-@media (max-width:760px){.tiles{grid-template-columns:1fr 1fr}.tile:nth-child(2){grid-column:1/-1}.tile:first-child{grid-column:1/-1}body{padding:14px}}
+@media (max-width:860px){.tiles{grid-template-columns:1fr 1fr}.tile:first-child{grid-column:1/-1}body{padding:14px}}
+@media (max-width:560px){.tiles{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -70,8 +73,9 @@ th{color:var(--muted);font-weight:500;font-size:12px}
 </header>
 
 <section class="tiles">
-  <div class="card tile"><div class="label">Dose rate</div><div class="value"><span id="usv">–</span><span class="unit">µSv/h</span><span class="pm" id="pm" title="95 % confidence interval, as shown on the device"></span></div><div class="note" id="rangeStats">&nbsp;</div></div>
-  <div class="card tile"><div class="label">Average since start</div><div class="value"><span id="avg">–</span><span class="unit">µSv/h</span><span class="pm" id="avgPm"></span></div><div class="note" id="avgNote">&nbsp;</div></div>
+  <div class="card tile big"><div class="label">Dose rate</div><div class="value"><span id="usv">–</span><span class="unit">µSv/h</span><span class="pm" id="pm" title="95 % confidence interval, as shown on the device"></span></div><div class="note" id="rangeStats">&nbsp;</div></div>
+  <div class="card tile big"><div class="label">Average since start</div><div class="value"><span id="avg">–</span><span class="unit">µSv/h</span><span class="pm" id="avgPm"></span></div><div class="note" id="avgNote">&nbsp;</div></div>
+  <div class="card tile big"><div class="label">Accumulated dose</div><div class="value"><span id="dose">–</span><span class="unit" id="doseUnit">µSv</span><span class="pm" id="dosePm"></span></div><div class="note" id="doseNote">Since you connected</div></div>
   <div class="card tile"><div class="label">Count rate</div><div class="value"><span id="cpm">–</span><span class="unit">cpm</span></div></div>
   <div class="card tile"><div class="label">Pulses this session</div><div class="value" id="pulses">–</div></div>
   <div class="card tile"><div class="label">Battery</div><div class="value"><span id="batt">–</span><span class="unit">V</span></div></div>
@@ -87,7 +91,26 @@ th{color:var(--muted);font-weight:500;font-size:12px}
     <div class="empty" id="empty">Waiting for the first readings…</div><div class="tip" id="tip"></div></div>
 </section>
 
-<section class="card foot">
+<section class="card chart memory">
+  <div class="bar">
+    <h2>Device memory</h2>
+    <div class="seg" id="memRange" hidden><button data-v="3600" aria-pressed="false">1 h</button><button data-v="86400" aria-pressed="false">24 h</button><button data-v="604800" aria-pressed="false">7 d</button><button data-v="0" aria-pressed="true">All</button></div>
+    <button id="memCsv" hidden>Download history CSV</button>
+    <button class="primary" id="memBtn" disabled>Read memory</button>
+  </div>
+  <div class="note" id="memNote">The data log stored on the counter. Connect to read it.</div>
+  <div id="memBody" hidden>
+    <div class="stats">
+      <div><div class="label">Dose logged</div><div class="value"><span id="memDose">–</span><span class="unit" id="memDoseUnit">µSv</span></div></div>
+      <div><div class="label">Average dose rate</div><div class="value"><span id="memAvg">–</span><span class="unit">µSv/h</span></div></div>
+      <div><div class="label">Highest logged</div><div class="value"><span id="memMax">–</span><span class="unit">µSv/h</span></div></div>
+      <div><div class="label">Time logged</div><div class="value" id="memTime">–</div></div>
+    </div>
+    <div class="plot"><canvas id="m" role="img" aria-label="Logged dose rate over time; download the CSV for the values"></canvas><div class="tip" id="memTip"></div></div>
+  </div>
+</section>
+
+<section class="card foot" style="margin-top:12px">
   <button class="primary" id="logBtn">Log to file…</button>
   <button id="dlBtn">Download CSV</button>
   <div class="path" id="logPath"></div>
@@ -98,8 +121,8 @@ th{color:var(--muted);font-weight:500;font-size:12px}
 </details>
 
 <script>
-const $=id=>document.getElementById(id), canvas=$('c'), ctx=canvas.getContext('2d');
-let data=[], status={connected:false}, metric='usv', range=600, hover=null, geo=null;
+const $=id=>document.getElementById(id), canvas=$('c');
+let data=[], status={connected:false}, metric='usv', range=600, hover=null, geo=false;
 
 const val=cpm=>metric==='usv'?cpm/(status.sensitivity||1):cpm;
 const fmt=v=>metric==='usv'?v.toFixed(3):v.toFixed(1);
@@ -116,50 +139,108 @@ function visible(){
   return data.slice(i);
 }
 
-function draw(){
+// pts: [time, value, startsNewLine]
+function plot(canvas,tip,pts,t0,t1,hover,format,unit,label){
   const dpr=devicePixelRatio||1, W=canvas.clientWidth, H=canvas.clientHeight;
   if(canvas.width!==W*dpr||canvas.height!==H*dpr){canvas.width=W*dpr;canvas.height=H*dpr}
-  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
-  const pts=visible(); $('empty').style.display=pts.length?'none':'grid';
-  if(!pts.length){geo=null;$('tip').style.display='none';return}
-  const L=52,R=14,T=10,B=26, t1=pts[pts.length-1][0], t0=range?t1-range:Math.min(pts[0][0],t1-60);
-  const vals=pts.map(p=>val(p[1])), peak=Math.max(...vals), step=niceStep(peak*1.15||1,4);
+  const ctx=canvas.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  if(!pts.length){tip.style.display='none';return false}
+  const L=52,R=14,T=10,B=26, peak=pts.reduce((m,p)=>Math.max(m,p[1]),0), step=niceStep(peak*1.15||1,4);
   const top=Math.ceil((peak*1.1||1)/step)*step;
-  const x=t=>L+(t-t0)/(t1-t0)*(W-L-R), y=v=>T+(1-v/top)*(H-T-B);
-  geo={pts,x,y,t0,t1,L,R,T,B,W,H};
+  const x=t=>L+(t-t0)/(t1-t0||1)*(W-L-R), y=v=>T+(1-v/top)*(H-T-B);
   ctx.font='12px system-ui,"Segoe UI",sans-serif'; ctx.lineWidth=1;
   ctx.fillStyle=css('--muted'); ctx.strokeStyle=css('--grid'); ctx.textBaseline='middle'; ctx.textAlign='right';
   const dec=Math.max(0,-Math.floor(Math.log10(step))+(String(step/10**Math.floor(Math.log10(step))).includes('.')?1:0));
   for(let i=0;i*step<=top+step/2;i++){const yy=Math.round(y(i*step))+.5;
     ctx.beginPath();ctx.moveTo(L,yy);ctx.lineTo(W-R,yy);ctx.stroke();ctx.fillText((i*step).toFixed(dec),L-8,yy)}
   ctx.textBaseline='alphabetic';
-  const ticks=Math.max(2,Math.floor((W-L-R)/110));
+  const ticks=Math.max(2,Math.floor((W-L-R)/130));
   for(let i=0;i<=ticks;i++){const t=t0+(t1-t0)*i/ticks;
-    ctx.textAlign=i===0?'left':i===ticks?'right':'center';ctx.fillText(clock(t),x(t),H-6)}
-  // line segments are broken where the device was disconnected
+    ctx.textAlign=i===0?'left':i===ticks?'right':'center';ctx.fillText(label(t,t1-t0),x(t),H-6)}
   const segs=[]; let seg=[];
-  pts.forEach((p,i)=>{if(i&&p[0]-pts[i-1][0]>5){segs.push(seg);seg=[]} seg.push([x(p[0]),y(vals[i])])}); segs.push(seg);
+  pts.forEach((p,i)=>{if(i&&p[2]){segs.push(seg);seg=[]} seg.push([x(p[0]),y(p[1])])}); segs.push(seg);
   const col=css('--series'), grad=ctx.createLinearGradient(0,T,0,H-B);
   grad.addColorStop(0,col+'33'); grad.addColorStop(1,col+'00');
+  const dot=(px,py)=>{ctx.beginPath();ctx.arc(px,py,4.5,0,7);ctx.fillStyle=col;ctx.fill();ctx.lineWidth=2;ctx.strokeStyle=css('--card');ctx.stroke()};
   ctx.lineJoin=ctx.lineCap='round';
   for(const s of segs){
     ctx.beginPath(); s.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));
     ctx.lineTo(s[s.length-1][0],H-B); ctx.lineTo(s[0][0],H-B); ctx.fillStyle=grad; ctx.fill();
     ctx.beginPath(); s.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));
     ctx.strokeStyle=col; ctx.lineWidth=2; ctx.stroke();
+    if(s.length===1)dot(...s[0]);
   }
-  const dot=(px,py)=>{ctx.beginPath();ctx.arc(px,py,4.5,0,7);ctx.fillStyle=col;ctx.fill();ctx.lineWidth=2;ctx.strokeStyle=css('--card');ctx.stroke()};
-  const tip=$('tip');
-  if(hover===null){const l=pts[pts.length-1];dot(x(l[0]),y(vals[vals.length-1]));tip.style.display='none';return}
+  if(hover===null){const l=pts[pts.length-1];dot(x(l[0]),y(l[1]));tip.style.display='none';return true}
   const t=t0+(hover-L)/(W-L-R)*(t1-t0);
-  let k=0; pts.forEach((p,i)=>{if(Math.abs(p[0]-t)<Math.abs(pts[k][0]-t))k=i});
-  const px=x(pts[k][0]), py=y(vals[k]);
+  const k=pts.reduce((best,p,i)=>Math.abs(p[0]-t)<Math.abs(pts[best][0]-t)?i:best,0);
+  const px=x(pts[k][0]), py=y(pts[k][1]);
   ctx.beginPath();ctx.moveTo(px,T);ctx.lineTo(px,H-B);ctx.lineWidth=1;ctx.strokeStyle=css('--muted');ctx.stroke();
   dot(px,py);
-  tip.innerHTML=`<b>${fmt(vals[k])}</b> ${metric==='usv'?'µSv/h':'cpm'}<div class="note">${clock(pts[k][0])}</div>`;
+  tip.innerHTML=`<b>${format(pts[k][1])}</b> ${unit}<div class="note">${label(pts[k][0],t1-t0,true)}</div>`;
   tip.style.display='block';
   tip.style.left=(px+14+tip.offsetWidth>W?px-tip.offsetWidth-14:px+14)+'px';
   tip.style.top=Math.max(0,py-50)+'px';
+  return true;
+}
+
+function draw(){
+  const v=visible(), t1=v.length?v[v.length-1][0]:0, t0=range?t1-range:v.length?Math.min(v[0][0],t1-60):0;
+  // the line is broken where the device was disconnected
+  const pts=v.map((p,i)=>[p[0],val(p[1]),i>0&&p[0]-v[i-1][0]>5]);
+  const shown=plot(canvas,$('tip'),pts,t0,t1,hover,fmt,metric==='usv'?'µSv/h':'cpm',clock);
+  $('empty').style.display=shown?'none':'grid'; geo=shown;
+}
+
+const dose=(pulses,sens)=>pulses/sens/60; // µSv
+function showDose(id,unitId,usv){
+  const [v,u]=usv>=1000?[usv/1000,'mSv']:[usv,'µSv'];
+  $(id).textContent=v.toFixed(v<1?4:v<100?3:1); $(unitId).textContent=u;
+}
+const duration=s=>s>=86400?`${s/86400|0} d ${(s/3600|0)%24} h`:s>=3600?`${s/3600|0} h ${(s/60|0)%60} min`:`${s/60|0} min ${s%60|0} s`;
+
+// ---- device memory (Rad Pro data log: time and tube pulse count) ----
+let history=[], memRange=0, memHover=null;
+
+function parseDatalog(text){
+  const out=[]; let prev=null;
+  for(const field of text.split(';').slice(1)){
+    if(!field){prev=null;continue} // start of a logging session
+    const [t,count]=field.split(',').map(Number);
+    if(!isFinite(t)||!isFinite(count)){prev=null;continue}
+    // the rate is known only between two records of the same session
+    if(prev&&t>prev[0]&&count>=prev[1])out.push({t,seconds:t-prev[0],pulses:count-prev[1],newLine:prev[2]});
+    prev=[t,count,!prev];
+  }
+  return out.sort((a,b)=>a.t-b.t);
+}
+const memVisible=()=>{if(!memRange||!history.length)return history;const from=history[history.length-1].t-memRange;return history.filter(h=>h.t>from)};
+const memLabel=(t,span,full)=>{const d=new Date(t*1000);
+  return full?d.toLocaleString([], {hour12:false}):span>172800?d.toLocaleDateString([], {day:'2-digit',month:'2-digit'}):span>86400?d.toLocaleString([], {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',hour12:false})};
+
+function drawMemory(){
+  const v=memVisible(), s=status.sensitivity;
+  if(!v.length||!s)return;
+  const rate=h=>60*h.pulses/h.seconds/s;
+  const pulses=v.reduce((a,h)=>a+h.pulses,0), seconds=v.reduce((a,h)=>a+h.seconds,0);
+  showDose('memDose','memDoseUnit',dose(pulses,s));
+  $('memAvg').textContent=(60*pulses/seconds/s).toFixed(3);
+  $('memMax').textContent=v.reduce((m,h)=>Math.max(m,rate(h)),0).toFixed(3);
+  $('memTime').textContent=duration(seconds);
+  const t1=v[v.length-1].t, t0=Math.min(v[0].t,t1-60);
+  plot($('m'),$('memTip'),v.map(h=>[h.t,rate(h),h.newLine]),t0,t1,memHover,x=>x.toFixed(3),'µSv/h',memLabel);
+}
+
+async function readMemory(){
+  status.reading=true; showStatus();
+  try{
+    const text=await ask('GET datalog',4000,n=>$('memNote').textContent=`Reading… ${(n/1024).toFixed(0)} kB received`);
+    if(text.endsWith(';ERROR'))throw new Error('The counter interrupted the transfer. Try again.');
+    history=parseDatalog(text);
+    $('memBody').hidden=$('memRange').hidden=$('memCsv').hidden=!history.length;
+    $('memNote').textContent=history.length?`${history.length.toLocaleString()} intervals, ${memLabel(history[0].t,0,true)} to ${memLabel(history[history.length-1].t,0,true)} (the counter’s clock). Dose uses the current tube sensitivity.`
+      :'No logged intervals on the counter. Check that data logging is switched on in its settings.';
+  }catch(e){$('memNote').textContent=`Could not read the memory: ${e.message}`}
+  status.reading=false; showStatus(); render();
 }
 
 function tiles(){
@@ -171,6 +252,7 @@ function tiles(){
     const secs=l[4]?Math.round(60*l[6]/l[4]):0;
     $('avgNote').textContent=secs?`${(l[4]).toFixed(1)} cpm over ${[secs/3600|0,(secs/60|0)%60,secs%60].map(v=>String(v).padStart(2,'0')).join(':')}`:'\u00a0';
     $('pulses').textContent=l[6].toLocaleString();
+    if(s){showDose('dose','doseUnit',dose(l[6],s)); $('dosePm').textContent=l[6]?pm(confidence(l[6])):''}
     const v=visible().map(p=>val(p[1]));
     $('rangeStats').textContent=`In view: average ${fmt(v.reduce((a,b)=>a+b,0)/v.length)}, max ${fmt(Math.max(...v))} ${metric==='usv'?'µSv/h':'cpm'}`;
   }
@@ -194,7 +276,8 @@ function showStatus(){
 function setStatus(patch){Object.assign(status,patch);showStatus();render()}
 
 let pending=false;
-function render(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;tiles();draw();$('dlBtn').disabled=!data.length})}
+function render(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;tiles();draw();drawMemory();$('dlBtn').disabled=!data.length;
+  $('memBtn').disabled=!status.connected||status.reading; $('memBtn').textContent=status.reading?'Reading…':history.length?'Read again':'Read memory';})}
 
 for(const id of ['metric','range'])$(id).onclick=e=>{const b=e.target.closest('button');if(!b)return;
   for(const o of $(id).children)o.setAttribute('aria-pressed',o===b);
@@ -238,13 +321,14 @@ ticker.onmessage=e=>{waits.get(e.data)?.();waits.delete(e.data)};
 const sleep=ms=>new Promise(r=>{waits.set(++waitId,r);ticker.postMessage([waitId,ms])});
 
 const USB_IDS=[0x1a86,0x0483,0x10c4];
-let wanted=false, writer=null, waiter=null, deadTime=0, lastN=19, recent=[], start=null;
+let wanted=false, writer=null, waiter=null, onData=null, memWanted=false, deadTime=0, lastN=19, recent=[], start=null;
 
-async function ask(cmd){
+async function ask(cmd,idle=1500,progress){
   const reply=await new Promise(resolve=>{
-    const timer=setTimeout(()=>done(null),1500);
-    const done=v=>{clearTimeout(timer);waiter=null;resolve(v)};
+    let timer=setTimeout(()=>done(null),idle);
+    const done=v=>{clearTimeout(timer);waiter=onData=null;resolve(v)};
     waiter=done;
+    onData=n=>{clearTimeout(timer);timer=setTimeout(()=>done(null),idle);progress?.(n)};
     writer.write(new TextEncoder().encode(cmd+'\r\n')).catch(()=>done(null));
   });
   if(!reply?.startsWith('OK'))throw new Error(`${cmd}: ${reply??'no reply'}`);
@@ -256,7 +340,7 @@ async function readLines(reader){
   try{
     for(;;){
       const {value,done}=await reader.read(); if(done)break;
-      buf+=dec.decode(value,{stream:true});
+      buf+=dec.decode(value,{stream:true}); onData?.(buf.length);
       for(let i;(i=buf.indexOf('\n'))>=0;){const l=buf.slice(0,i).trim();buf=buf.slice(i+1);waiter?.(l)}
     }
   }catch(e){}finally{waiter?.(null)}
@@ -280,9 +364,11 @@ async function session(){
       record(Date.now()/1000,cpm,count);
       if(n%5===0)flushLog();
       if(n%30===0)setStatus({battery:+await ask('GET deviceBatteryVoltage'),sensitivity:+await ask('GET tubeSensitivity')});
+      if(memWanted){memWanted=false; await readMemory(); due=performance.now()}
       due+=1000; await sleep(Math.max(0,due-performance.now()));
     }
   }finally{
+    memWanted=false; status.reading=false;
     await reader.cancel().catch(()=>{}); await reading; reader.releaseLock();
     writer.releaseLock(); await port.close().catch(()=>{});
   }
@@ -311,11 +397,11 @@ function record(t,cpm,count){
 }
 
 // ---- CSV ----
-const HEADER='time,cpm,usv_per_h,uncertainty_pct,average_cpm,average_usv_per_h,average_uncertainty_pct,pulse_count,battery_v\r\n';
-function csvRow([t,cpm,count,ci,avg,avgCi,,batt,sens]){
+const HEADER='time,cpm,usv_per_h,uncertainty_pct,average_cpm,average_usv_per_h,average_uncertainty_pct,pulse_count,battery_v,accumulated_dose_usv\r\n';
+function csvRow([t,cpm,count,ci,avg,avgCi,pulses,batt,sens]){
   const f=(v,d)=>v==null||!isFinite(v)?'':v.toFixed(d);
   return [new Date(t*1000).toISOString(),f(cpm,3),f(sens?cpm/sens:null,4),f(ci==null?null:100*ci,1),f(avg,3),
-    f(avg!=null&&sens?avg/sens:null,4),f(avgCi==null?null:100*avgCi,1),count,batt??''].join(',')+'\r\n';
+    f(avg!=null&&sens?avg/sens:null,4),f(avgCi==null?null:100*avgCi,1),count,batt??'',f(sens?dose(pulses,sens):null,5)].join(',')+'\r\n';
 }
 const fileName=()=>`radlog-${new Date().toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')}.csv`;
 let logHandle=null, queued=[], flushing=Promise.resolve();
@@ -342,15 +428,28 @@ $('logBtn').onclick=async()=>{
     logHandle=h; queued=[]; setStatus({logging:true,logfile:h.name,logError:null});
   }catch(e){if(e.name!=='AbortError')setStatus({logError:e.message})}
 };
-$('dlBtn').onclick=()=>{
+function download(name,parts){
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob([HEADER,...data.map(csvRow)],{type:'text/csv'}));
-  a.download=fileName(); a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-};
+  a.href=URL.createObjectURL(new Blob(parts,{type:'text/csv'}));
+  a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+$('dlBtn').onclick=()=>download(fileName(),[HEADER,...data.map(csvRow)]);
 $('connectBtn').onclick=async()=>{
   if(wanted){wanted=false;return}
   try{await navigator.serial.requestPort({filters:USB_IDS.map(usbVendorId=>({usbVendorId}))})}catch(e){return}
   wanted=true; showStatus(); run();
+};
+$('memBtn').onclick=()=>{memWanted=true;status.reading=true;showStatus()};
+$('memRange').onclick=e=>{const b=e.target.closest('button');if(!b)return;
+  for(const o of $('memRange').children)o.setAttribute('aria-pressed',o===b); memRange=+b.dataset.v; render()};
+$('m').onpointermove=e=>{memHover=e.offsetX;render()};
+$('m').onpointerleave=()=>{memHover=null;render()};
+new ResizeObserver(render).observe($('m'));
+$('memCsv').onclick=()=>{
+  const s=status.sensitivity; let total=0;
+  download(`radlog-memory-${fileName().slice(7)}`,['time,interval_s,pulses,cpm,usv_per_h,accumulated_dose_usv\r\n',...history.map(h=>{
+    total+=h.pulses; const cpm=60*h.pulses/h.seconds;
+    return [new Date(h.t*1000).toISOString(),h.seconds,h.pulses,cpm.toFixed(3),(cpm/s).toFixed(4),dose(total,s).toFixed(5)].join(',')+'\r\n'})]);
 };
 addEventListener('beforeunload',e=>{if(wanted||status.logging)e.preventDefault()});
 if(!navigator.serial){
