@@ -120,6 +120,8 @@ th{color:var(--muted);font-weight:500;font-size:12px}
   <table><thead><tr><th>Time</th><th>µSv/h</th><th>cpm</th><th>Total pulses</th></tr></thead><tbody id="rows"></tbody></table>
 </details>
 
+<footer class="note" style="margin-top:18px;text-align:center">Feature request or bug? Please use <a href="https://github.com/Mathew3000/trefoil/issues" target="_blank" rel="noopener" style="color:var(--series)">GitHub issues</a>.</footer>
+
 <script>
 const $=id=>document.getElementById(id), canvas=$('c');
 let data=[], status={connected:false}, metric='usv', range=600, hover=null, geo=false;

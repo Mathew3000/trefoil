@@ -11,5 +11,8 @@ It runs entirely in the browser over Web Serial; no data is sent anywhere.
 The counter must be connected by USB and the serial driver installed (CH340 on the Bosean FS-5000).
 Developed for the Bosean FS-5000; other Rad Pro devices are untested.
 
+## Feature requests and bugs
+Please use [GitHub issues](https://github.com/Mathew3000/trefoil/issues).
+
 ## Publish with GitHub Pages
 Push `index.html` to a repository, then choose Settings > Pages > Deploy from a branch.
