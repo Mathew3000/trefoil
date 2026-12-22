@@ -14,8 +14,9 @@ Developed for the Bosean FS-5000; other Rad Pro devices are untested.
 ## Bluetooth bridge
 `bridge/` is firmware for an ESP32-C3 Super Mini that fits inside the counter and offers the Rad Pro
 protocol as a Bluetooth LE serial service (Nordic UART). Trefoil connects to it with **Connect Bluetooth**
-(Chrome or Edge). Tried on one Bosean FS-5000; long-term stability and any effect on the count rate have
-not been measured.
+(Chrome or Edge). Tried on one Bosean FS-5000. Battery runs of 15 to 38 minutes, with the bridge unpowered,
+powered and connected, showed no noticeable difference in count rate (runs this short would not reveal a
+difference of a few percent). Long-term stability has not been tested.
 
 The bridge is read-only (`GET` requests), but it has no pairing: anyone in radio range can read the counter.
 
