@@ -4,18 +4,32 @@
 // C3 as master. Built with -DSIMULATE they are answered by a SIMULATED counter
 // instead; its device id says so, to keep fake readings recognisable.
 // Only GET requests are accepted: anyone in radio range can connect.
+//
+// The bridge can be updated over Bluetooth (a second service), but only in the
+// first few minutes after it powers up, which takes someone holding the counter.
 
 #include <Arduino.h>
 #include <BLE2902.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <SPI.h>
+#include <Update.h>
 #include <driver/gpio.h>
 #include <functional>
 
 #define NUS_SERVICE "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 #define NUS_RX "6e400002-b5a3-f393-e0a9-e50e24dcca9e" // client writes
 #define NUS_TX "6e400003-b5a3-f393-e0a9-e50e24dcca9e" // client is notified
+
+#define BRIDGE_VERSION "1.1"
+
+// Update service. Control: write "BEGIN <bytes>" or "END", read or be notified
+// of the answer. Data: the firmware image, in order.
+#define OTA_SERVICE "7d0a0001-6c1f-4b7e-9a3e-5f2b8c4d1e90"
+#define OTA_CONTROL "7d0a0002-6c1f-4b7e-9a3e-5f2b8c4d1e90"
+#define OTA_DATA "7d0a0003-6c1f-4b7e-9a3e-5f2b8c4d1e90"
+
+static const uint32_t OTA_WINDOW = 5 * 60 * 1000; // ms after power-up
 
 static const int LED_PIN = 8; // on-board LED, lit when low
 
@@ -31,6 +45,62 @@ static QueueHandle_t rxQueue; // characters written over BLE
 static volatile bool connected = false;
 static volatile uint16_t connId = 0;
 static BLEServer *server;
+static BLECharacteristic *otaControl;
+static volatile uint32_t restartAt = 0;
+
+static void answer(const String &text)
+{
+    otaControl->setValue(text.c_str());
+    otaControl->notify();
+}
+
+class OtaControlEvents : public BLECharacteristicCallbacks
+{
+    void onRead(BLECharacteristic *c) override
+    {
+        // version, and seconds left in which an update may start
+        uint32_t left = millis() < OTA_WINDOW ? (OTA_WINDOW - millis()) / 1000 : 0;
+        c->setValue(("OK " BRIDGE_VERSION " " + String(left)).c_str());
+    }
+    void onWrite(BLECharacteristic *c) override
+    {
+        String command = c->getValue().c_str();
+        if (command.startsWith("BEGIN "))
+        {
+            Update.abort();
+            if (millis() >= OTA_WINDOW)
+                answer("ERROR closed: switch the counter off and on, then try again");
+            else if (Update.begin(command.substring(6).toInt()))
+                answer("OK");
+            else
+                answer(String("ERROR ") + Update.errorString());
+        }
+        else if (command == "END")
+        {
+            // fails unless every byte arrived and the image checks out
+            if (Update.end())
+            {
+                answer("OK");
+                restartAt = millis() + 500;
+            }
+            else
+            {
+                answer(String("ERROR ") + Update.errorString());
+                Update.abort();
+            }
+        }
+    }
+};
+
+class OtaDataEvents : public BLECharacteristicCallbacks
+{
+    void onWrite(BLECharacteristic *c) override
+    {
+        std::string data = c->getValue();
+        if (Update.isRunning())
+            Update.write((uint8_t *)data.data(), data.size());
+    }
+};
 
 class ServerEvents : public BLEServerCallbacks
 {
@@ -42,6 +112,8 @@ class ServerEvents : public BLEServerCallbacks
     void onDisconnect(BLEServer *s) override
     {
         connected = false;
+        if (!restartAt)
+            Update.abort();
         xQueueReset(rxQueue);
         s->startAdvertising();
     }
@@ -259,7 +331,7 @@ void setup()
     setCpuFrequencyMhz(80); // it runs from the counter's 3 V rail: keep the current low
     BLEDevice::init("Trefoil Bridge");
     BLEDevice::setPower(ESP_PWR_LVL_N0); // 0 dBm is plenty for a few metres
-    BLEDevice::setMTU(185);
+    BLEDevice::setMTU(517); // large writes keep an update short
     server = BLEDevice::createServer();
     server->setCallbacks(new ServerEvents());
 
@@ -269,6 +341,15 @@ void setup()
     service->createCharacteristic(NUS_RX, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR)
         ->setCallbacks(new RxEvents());
     service->start();
+
+    BLEService *ota = server->createService(OTA_SERVICE);
+    otaControl = ota->createCharacteristic(OTA_CONTROL, BLECharacteristic::PROPERTY_READ |
+                                                            BLECharacteristic::PROPERTY_WRITE |
+                                                            BLECharacteristic::PROPERTY_NOTIFY);
+    otaControl->addDescriptor(new BLE2902());
+    otaControl->setCallbacks(new OtaControlEvents());
+    ota->createCharacteristic(OTA_DATA, BLECharacteristic::PROPERTY_WRITE)->setCallbacks(new OtaDataEvents());
+    ota->start();
 
     BLEAdvertising *advertising = BLEDevice::getAdvertising();
     advertising->addServiceUUID(NUS_SERVICE);
@@ -280,6 +361,9 @@ void loop()
 {
     static String bleLine, usbLine;
     char c;
+
+    if (restartAt && (int32_t)(millis() - restartAt) >= 0)
+        ESP.restart();
 
     tickCounter();
     if (!connected)

@@ -122,13 +122,21 @@ th{color:var(--muted);font-weight:500;font-size:12px}
   </div>
 </section>
 
+<details class="card" id="ota">
+  <summary>Update the Bluetooth bridge</summary>
+  <p class="note">Disconnect first. Switch the counter off and on: the bridge accepts an update for five minutes after that. Then choose the bridge’s <code>firmware.bin</code>.</p>
+  <p style="margin:10px 0"><input type="file" id="otaFile" accept=".bin"> <button class="primary" id="otaBtn" disabled>Update bridge</button></p>
+  <progress id="otaBar" max="1" value="0" hidden style="width:100%"></progress>
+  <div class="note" id="otaNote" role="status"></div>
+</details>
+
 <section class="card foot" style="margin-top:12px">
   <button class="primary" id="logBtn">Log to file…</button>
   <button id="dlBtn">Download CSV</button>
   <div class="path" id="logPath"></div>
 </section>
 
-<details class="card"><summary>Last 30 readings</summary>
+<details class="card" id="latest"><summary>Last 30 readings</summary>
   <table><thead><tr><th>Time</th><th>µSv/h</th><th>cpm</th><th>Total pulses</th></tr></thead><tbody id="rows"></tbody></table>
 </details>
 
@@ -240,15 +248,26 @@ function remaining(samples){
   return Math.max(0,c.now)/-c.slope;
 }
 
+let chargerAt=0; // when the voltage last jumped up
+
 function battery(volt){
-  // a rise means it was charged in between, so the older readings say nothing about the drain
-  if(volts.length&&volt>volts[volts.length-1][1]+0.02)volts=[];
+  // a jump means a charger was plugged in or pulled, so the older readings say nothing about the drain
+  const step=volts.length?volt-volts[volts.length-1][1]:0;
+  if(Math.abs(step)>0.02){volts=[]; chargerAt=step>0?Date.now()/1000:0}
   volts.push([Date.now()/1000,volt]); if(volts.length>8640)volts.shift();
+}
+
+// the counter does not report charging, so go by a rising voltage
+function charging(){
+  if(!volts.length)return false;
+  const [now,v]=volts[volts.length-1];
+  return now-chargerAt<600||v-volts.reduce((m,p)=>p[0]>=now-600?Math.min(m,p[1]):m,v)>0.01;
 }
 
 function battText(){
   if(!status.connected)return '\u00a0';
   if(!bleDevice)return 'On USB power';
+  if(charging())return 'Charging';
   const left=remaining(volts);
   if(left==null)return 'Estimating time remaining…';
   const h=left/3600;
@@ -322,7 +341,7 @@ function tiles(){
     const v=visible().map(p=>val(p[1]));
     $('rangeStats').textContent=`In view: average ${fmt(v.reduce((a,b)=>a+b,0)/v.length)}, max ${fmt(Math.max(...v))} ${metric==='usv'?'µSv/h':'cpm'}`;
   }
-  if($('rows').closest('details').open)
+  if($('latest').open)
     $('rows').innerHTML=data.slice(-30).reverse().map(p=>`<tr><td>${clock(p[0])}</td><td>${s?(p[1]/s).toFixed(3):'–'}</td><td>${p[1].toFixed(1)}</td><td>${p[2]}</td></tr>`).join('');
 }
 
@@ -352,7 +371,7 @@ for(const id of ['metric','range'])$(id).onclick=e=>{const b=e.target.closest('b
   render()};
 canvas.onpointermove=e=>{if(geo){hover=e.offsetX;render()}};
 canvas.onpointerleave=()=>{hover=null;render()};
-document.querySelector('details').ontoggle=render;
+$('latest').ontoggle=render;
 new ResizeObserver(render).observe(canvas);
 matchMedia('(prefers-color-scheme:dark)').onchange=render;
 // ---- everything below runs in the browser; no data leaves the machine ----
@@ -502,6 +521,66 @@ function record(t,cpm,count){
   render();
 }
 
+// ---- bridge firmware update ----
+const OTA='7d0a0001-6c1f-4b7e-9a3e-5f2b8c4d1e90', OTA_CONTROL='7d0a0002-6c1f-4b7e-9a3e-5f2b8c4d1e90', OTA_DATA='7d0a0003-6c1f-4b7e-9a3e-5f2b8c4d1e90';
+let updating=false;
+
+// an ESP32-C3 application image of this bridge, not something else picked by mistake
+function checkImage(bytes){
+  if(bytes.length<1024||bytes[0]!==0xE9||bytes[12]!==5)return 'This is not an ESP32-C3 firmware file.';
+  if(!new TextDecoder('latin1').decode(bytes).includes('Trefoil Bridge'))return 'This is not the Trefoil bridge firmware.';
+  return null;
+}
+
+async function updateBridge(device,image){
+  const note=text=>$('otaNote').textContent=text;
+  note('Connecting…');
+  const server=await device.gatt.connect();
+  try{
+    let control,data;
+    try{const service=await server.getPrimaryService(OTA);
+      control=await service.getCharacteristic(OTA_CONTROL); data=await service.getCharacteristic(OTA_DATA)}
+    catch(e){throw new Error('This bridge cannot be updated over Bluetooth yet. Flash it once over USB.')}
+    const answered=()=>new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('The bridge did not answer.')),20000);
+      control.addEventListener('characteristicvaluechanged',e=>{clearTimeout(timer);resolve(new TextDecoder().decode(e.target.value))},{once:true});
+    });
+    await control.startNotifications();
+    const run=async text=>{
+      const reply=answered();
+      await control.writeValueWithResponse(new TextEncoder().encode(text));
+      const r=await reply; if(!r.startsWith('OK'))throw new Error(r.replace(/^ERROR /,''));
+    };
+    await run(`BEGIN ${image.length}`);
+    $('otaBar').hidden=false;
+    for(let i=0;i<image.length;i+=480){
+      await data.writeValueWithResponse(image.slice(i,i+480));
+      $('otaBar').value=Math.min(1,(i+480)/image.length);
+      if(i%9600===0)note(`Sending… ${Math.round(100*i/image.length)} %`);
+    }
+    note('Checking…');
+    await run('END');
+    note('Updated. The bridge is restarting.');
+  }finally{if(device.gatt.connected)device.gatt.disconnect()}
+}
+
+const otaReady=()=>{$('otaBtn').disabled=updating||!$('otaFile').files.length};
+$('otaFile').onchange=otaReady;
+$('otaBtn').onclick=async()=>{
+  if(wanted){$('otaNote').textContent='Disconnect first.';return}
+  let device;
+  try{device=await navigator.bluetooth.requestDevice({filters:[{services:[NUS]}],optionalServices:[OTA]})}
+  catch(e){if(e.name!=='NotFoundError')$('otaNote').textContent=e.message;return}
+  updating=true; otaReady(); $('bleBtn').disabled=$('connectBtn').disabled=true;
+  try{
+    const image=new Uint8Array(await $('otaFile').files[0].arrayBuffer());
+    const wrong=checkImage(image); if(wrong)throw new Error(wrong);
+    await updateBridge(device,image);
+  }catch(e){$('otaNote').textContent=`Update failed: ${e.message}`}
+  updating=false; otaReady(); $('otaBar').hidden=true; $('bleBtn').disabled=false; $('connectBtn').disabled=!navigator.serial;
+};
+if(!navigator.bluetooth)$('ota').hidden=true;
+
 // ---- CSV ----
 const HEADER='time,cpm,usv_per_h,uncertainty_pct,average_cpm,average_usv_per_h,average_uncertainty_pct,pulse_count,battery_v,accumulated_dose_usv\r\n';
 function csvRow([t,cpm,count,ci,avg,avgCi,pulses,batt,sens]){
@@ -542,7 +621,7 @@ function download(name,parts){
 $('dlBtn').onclick=()=>download(fileName(),[HEADER,...data.map(csvRow)]);
 function begin(device){
   // readings from a different connection must not mix into the session average or the memory view
-  bleDevice=device; recent=[]; data=[]; history=[]; volts=[]; $('memBody').hidden=$('memRange').hidden=$('memCsv').hidden=true;
+  bleDevice=device; recent=[]; data=[]; history=[]; volts=[]; chargerAt=0; $('memBody').hidden=$('memRange').hidden=$('memCsv').hidden=true;
   status.device=null; wanted=true; showStatus(); run();
 }
 $('connectBtn').onclick=async()=>{
@@ -574,7 +653,7 @@ $('memCsv').onclick=()=>{
     total+=h.pulses; const cpm=60*h.pulses/h.seconds;
     return [new Date(h.t*1000).toISOString(),h.seconds,h.pulses,cpm.toFixed(3),(cpm/s).toFixed(4),dose(total,s).toFixed(5)].join(',')+'\r\n'})]);
 };
-addEventListener('beforeunload',e=>{if(wanted||status.logging)e.preventDefault()});
+addEventListener('beforeunload',e=>{if(wanted||status.logging||updating)e.preventDefault()});
 if(!navigator.serial){
   $('connectBtn').disabled=true;
   if(!navigator.bluetooth)setStatus({error:'This browser has neither Web Serial nor Web Bluetooth. Use Chrome or Edge.'});

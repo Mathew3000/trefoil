@@ -28,27 +28,122 @@ index 0463c3d..2fef6d0 100644
      bool commShouldBeOpen = isUSBPowered();
  #endif
 diff --git a/platform.io/src/stm32/stm32_comm.c b/platform.io/src/stm32/stm32_comm.c
-index 552e467..64b62c6 100644
+index 552e467..1dd0e5d 100644
 --- a/platform.io/src/stm32/stm32_comm.c
 +++ b/platform.io/src/stm32/stm32_comm.c
-@@ -24,8 +24,119 @@
+@@ -24,8 +24,209 @@
  
  #if defined(USART_INTERFACE)
  
 +#if defined(BLE_BRIDGE)
 +
-+// Without USB power, the protocol runs over SPI2 (slave) on the pads of the
-+// external flash, for a Bluetooth bridge: PB13 SCK, PB14 MISO, PB15 MOSI,
-+// mode 0. PB12 holds the flash deselected. There is no chip select: the master
-+// sends the request, then clocks zeros until the reply's line ending, and
-+// stays quiet between exchanges, which lets the slave realign its bit counter.
++// The protocol also runs over SPI2 (slave) on the pads of the external flash,
++// for a Bluetooth bridge: PB13 SCK, PB14 MISO, PB15 MOSI, mode 0. PB12 holds
++// the flash deselected. There is no chip select: the master sends the request,
++// then clocks zeros until the reply's line ending, and stays quiet between
++// exchanges, which lets the slave realign its bit counter.
++//
++// The serial port is open as well while USB powers the device. The two share
++// one command buffer: whoever starts a request while it is free gets it, and a
++// request arriving meanwhile on the other side waits until the reply is out.
 +
 +#define SPI_REALIGN_TICKS (SYSTICK_FREQUENCY / 10)
 +#define SPI_ABANDON_TICKS SYSTICK_FREQUENCY
 +
-+static bool commOverSPI;
++static bool commOverSPI; // who the current exchange belongs to
++static bool commSerialOpen;
++static volatile uint32_t ownerReceiveTick;
++
++// Request from the other side, waiting for the buffer
++static char waiting[COMM_BUFFER_SIZE];
++static uint32_t waitingLength; // COMM_BUFFER_SIZE: invalid
++static volatile bool waitingReady;
++
 +static volatile uint32_t spiReceiveTick;
 +static uint32_t spiRealignTick;
++
++static void dropWaiting(void)
++{
++    waitingLength = 0;
++    waitingReady = false;
++}
++
++static void takeComm(bool spi)
++{
++    commOverSPI = spi;
++    comm.previousChar = '\0';
++    dropWaiting();
++}
++
++// Called by both receive interrupts, which share one priority
++static void receiveFrom(bool spi, char c)
++{
++    // SPI zeros only clock out the reply
++    if (c == '\0')
++        return;
++
++    if (spi != commOverSPI)
++    {
++        if ((comm.state == COMM_RX) && (comm.bufferIndex == 0))
++        {
++            // Line endings do not start a request
++            if ((uint8_t)c < ' ')
++                return;
++
++            takeComm(spi);
++        }
++        else
++        {
++            if (waitingReady)
++                return;
++
++            if ((uint8_t)c >= ' ')
++            {
++                if (waitingLength < (COMM_BUFFER_SIZE - 1))
++                    waiting[waitingLength++] = c;
++                else
++                    waitingLength = COMM_BUFFER_SIZE;
++            }
++            else if (((c == '\r') || (c == '\n')) && (waitingLength > 0))
++                waitingReady = true;
++
++            return;
++        }
++    }
++
++    ownerReceiveTick = currentTick;
++
++    if (comm.state == COMM_RX)
++        receiveCommChar(c);
++}
++
++// Hands the buffer to a waiting request (interrupts disabled)
++static void serveWaiting(uint32_t now)
++{
++    if (!waitingReady || (comm.state != COMM_RX))
++        return;
++
++    if (comm.bufferIndex != 0)
++    {
++        // The owner stopped in the middle of a line
++        if ((now - ownerReceiveTick) > SPI_ABANDON_TICKS)
++            comm.bufferIndex = 0;
++        else
++            return;
++    }
++
++    uint32_t length = waitingLength;
++    takeComm(!commOverSPI);
++    ownerReceiveTick = now;
++
++    if (length < COMM_BUFFER_SIZE)
++        for (uint32_t i = 0; i < length; i++)
++            receiveCommChar(waiting[i]);
++    else
++        invalidateCommCommand();
++
++    receiveCommChar('\r');
++}
 +
 +static void startSPI(void)
 +{
@@ -107,18 +202,14 @@ index 552e467..64b62c6 100644
 +
 +        spiReceiveTick = currentTick;
 +
-+        if (comm.state == COMM_RX)
-+        {
-+            // Zeros only clock out the reply
-+            if (c != '\0')
-+                receiveCommChar(c);
-+        }
-+        else if (comm.state == COMM_TX)
++        if (commOverSPI && (comm.state == COMM_TX))
 +        {
 +            reply = comm.buffer[comm.bufferIndex++];
 +            if (reply == '\0')
 +                endCommTransmit();
 +        }
++        else
++            receiveFrom(true, c);
 +
 +        *(__IO uint8_t *)&SPI2->DR = reply;
 +    }
@@ -129,7 +220,7 @@ index 552e467..64b62c6 100644
 +        (void)SPI2->DR;
 +        (void)SPI2->SR;
 +
-+        if (comm.state == COMM_RX)
++        if (commOverSPI && (comm.state == COMM_RX))
 +            invalidateCommCommand();
 +    }
 +}
@@ -139,35 +230,34 @@ index 552e467..64b62c6 100644
  void openComm(void)
  {
 +#if defined(BLE_BRIDGE)
-+    commOverSPI = !isUSBPowered();
-+    if (commOverSPI)
-+    {
-+        openSPI();
++    commSerialOpen = isUSBPowered();
++    takeComm(true);
++    openSPI();
 +
++    if (!commSerialOpen)
 +        return;
-+    }
 +#endif
 +
      // RCC
      rcc_reset_usart(USART_INTERFACE);
      rcc_enable_usart(USART_INTERFACE);
-@@ -52,6 +163,15 @@ void openComm(void)
+@@ -52,6 +253,15 @@ void openComm(void)
  
  void closeComm(void)
  {
 +#if defined(BLE_BRIDGE)
-+    if (commOverSPI)
-+    {
-+        closeSPI();
++    closeSPI();
 +
++    if (!commSerialOpen)
 +        return;
-+    }
++
++    commSerialOpen = false;
 +#endif
 +
      // USART
      NVIC_DisableIRQ(USART_IRQ);
  
-@@ -83,6 +203,12 @@ void transmitComm(void)
+@@ -83,6 +293,12 @@ void transmitComm(void)
  
      comm.state = COMM_TX;
  
@@ -180,7 +270,36 @@ index 552e467..64b62c6 100644
      usart_enable_transmit_interrupt(USART_INTERFACE);
  }
  
-@@ -606,6 +732,42 @@ void initCommHardware(void)
+@@ -97,6 +313,28 @@ void USART_IRQ_HANDLER(void)
+     if (usart_is_receive_ready(USART_INTERFACE))
+         c = usart_receive(USART_INTERFACE);
+ 
++#if defined(BLE_BRIDGE)
++    if (overrun)
++    {
++        usart_clear_overrun(USART_INTERFACE);
++
++        if (!commOverSPI && (comm.state == COMM_RX))
++            invalidateCommCommand();
++    }
++
++    if (c >= 0)
++        receiveFrom(false, c);
++
++    if (commOverSPI)
++        return;
++
++    if (comm.state == COMM_RX)
++        return;
++
++    c = -1;
++    overrun = false;
++#endif
++
+     if (overrun)
+     {
+         // On STM32F1, the data register read above already cleared the flag
+@@ -606,6 +844,49 @@ void initCommHardware(void)
  
  void pollComm(void)
  {
@@ -188,8 +307,8 @@ index 552e467..64b62c6 100644
 +    if (!comm.open)
 +        return;
 +
-+    // USB plugged or unplugged: change transport
-+    if (commOverSPI == isUSBPowered())
++    // USB plugged or unplugged: open or close the serial port
++    if (commSerialOpen != isUSBPowered())
 +    {
 +        closeComm();
 +        openComm();
@@ -197,18 +316,23 @@ index 552e467..64b62c6 100644
 +        return;
 +    }
 +
-+    if (!commOverSPI)
-+        return;
-+
 +    NVIC_DisableIRQ(SPI2_IRQn);
++    if (commSerialOpen)
++        NVIC_DisableIRQ(USART_IRQ);
 +
 +    uint32_t now = currentTick;
 +    uint32_t idle = now - spiReceiveTick;
 +
-+    // The master gave up: drop the exchange, so logging resumes
-+    if ((idle > SPI_ABANDON_TICKS) &&
-+        ((comm.state != COMM_RX) || (comm.bufferIndex != 0)))
-+        clearComm(true);
++    // The master gave up: drop its exchange, so logging resumes
++    if (idle > SPI_ABANDON_TICKS)
++    {
++        if (!commOverSPI)
++            dropWaiting();
++        else if ((comm.state != COMM_RX) || (comm.bufferIndex != 0))
++            clearComm(true);
++    }
++
++    serveWaiting(now);
 +
 +    // Discard stray clock edges while the bus is quiet
 +    if ((idle > SPI_REALIGN_TICKS) &&
@@ -218,13 +342,15 @@ index 552e467..64b62c6 100644
 +        startSPI();
 +    }
 +
++    if (commSerialOpen)
++        NVIC_EnableIRQ(USART_IRQ);
 +    NVIC_EnableIRQ(SPI2_IRQn);
 +#endif
  }
  
  #endif
 diff --git a/platform.io/src/system/system.h b/platform.io/src/system/system.h
-index 9fe2553..7209ef3 100644
+index 9fe2553..7b65c95 100644
 --- a/platform.io/src/system/system.h
 +++ b/platform.io/src/system/system.h
 @@ -15,7 +15,12 @@
@@ -235,7 +361,7 @@ index 9fe2553..7209ef3 100644
  #define FIRMWARE_VERSION "3.2"
 +#else
 +// Modified build with the Bluetooth bridge link, not an official release
-+#define FIRMWARE_VERSION "3.2-bt"
++#define FIRMWARE_VERSION "3.2-bt2"
 +#endif
  #define SETTINGS_VERSION {'R','a','d','P','r','o','3','1'}
  

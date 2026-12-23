@@ -44,12 +44,19 @@ Rad Pro project). `bridge/radpro-ble-bridge.patch` applies to [Rad Pro](https://
     python sign_radpro.py .pio/build/bosean-fs5000-en-bridge/firmware.elf .pio/build/bosean-fs5000-en-bridge/firmware.bin radpro-bt.bin
 
 `sign_radpro.py` (in `bridge/`, needs only Python) adds the checksum; without it the counter shows a warning.
-Flash `radpro-bt.bin` as described in Rad Pro's installation guide. The counter then identifies as `3.2-bt`.
-It answers over Bluetooth only while its own USB cable is unplugged.
+Flash `radpro-bt.bin` as described in Rad Pro's installation guide. The counter then identifies as `3.2-bt2`.
+It answers over Bluetooth on battery and while charging. The serial port works as usual; a request from one
+side waits while the other is being answered.
 
 ### C3 firmware
 In `bridge/`: `pio run -e c3-supermini -t upload`, or `-e c3-supermini-sim` to try Bluetooth with simulated
 data and no counter.
+
+After that first flash over USB, the bridge can be updated over Bluetooth: in Trefoil, open **Update the
+Bluetooth bridge** and choose `bridge/.pio/build/c3-supermini/firmware.bin`. The bridge only accepts an update
+in the first five minutes after it powers up (switch the counter off and on). There is no other protection:
+anyone in radio range during those minutes could replace the firmware. An update that stops halfway leaves
+the old firmware in place, but a firmware that no longer starts Bluetooth has to be replaced over USB.
 
 ## Feature requests and bugs
 Please use [GitHub issues](https://github.com/Mathew3000/trefoil/issues).
