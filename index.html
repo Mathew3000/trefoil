@@ -29,6 +29,11 @@ h1{font-size:18px;font-weight:600;letter-spacing:-.01em}
 .value{font-size:30px;font-weight:600;letter-spacing:-.02em;margin-top:4px}
 .tile.big .value{font-size:42px;line-height:1.15}
 .memory{margin-top:12px}
+#battTile{cursor:pointer}
+#battTile:hover,#battTile[aria-expanded=true]{border-color:var(--series)}
+#battTile:focus-visible{outline:2px solid var(--series);outline-offset:2px}
+#battCard{margin-bottom:12px}
+#battCard .plot{height:220px}
 .stats{display:flex;gap:12px 36px;flex-wrap:wrap;margin:4px 0 14px}
 .stats .value{font-size:24px}
 .pm{font-size:18px;font-weight:600;color:var(--series);margin-left:10px;letter-spacing:0;white-space:nowrap}
@@ -79,7 +84,13 @@ th{color:var(--muted);font-weight:500;font-size:12px}
   <div class="card tile big"><div class="label">Accumulated dose</div><div class="value"><span id="dose">–</span><span class="unit" id="doseUnit">µSv</span><span class="pm" id="dosePm"></span></div><div class="note" id="doseNote">Since you connected</div></div>
   <div class="card tile"><div class="label">Count rate</div><div class="value"><span id="cpm">–</span><span class="unit">cpm</span></div></div>
   <div class="card tile"><div class="label">Pulses this session</div><div class="value" id="pulses">–</div></div>
-  <div class="card tile"><div class="label">Battery</div><div class="value"><span id="batt">–</span><span class="unit">V</span></div></div>
+  <div class="card tile" id="battTile" role="button" tabindex="0" aria-expanded="false" aria-controls="battCard" title="Show or hide the battery graph"><div class="label">Battery</div><div class="value"><span id="batt">–</span><span class="unit">V</span></div><div class="note" id="battNote">&nbsp;</div></div>
+</section>
+
+<section class="card chart" id="battCard" hidden>
+  <div class="bar"><h2>Battery voltage, V</h2></div>
+  <div class="plot"><canvas id="b" role="img" aria-label="Battery voltage since you connected; also in the CSV download"></canvas><div class="tip" id="battTip"></div></div>
+  <div class="note">Since you connected. The time estimate follows how fast the voltage falls, using the levels of Rad Pro’s battery indicator, so it is rough.</div>
 </section>
 
 <section class="card chart">
@@ -143,19 +154,20 @@ function visible(){
 }
 
 // pts: [time, value, startsNewLine]
-function plot(canvas,tip,pts,t0,t1,hover,format,unit,label){
+// the y axis starts at zero unless a lower bound is given
+function plot(canvas,tip,pts,t0,t1,hover,format,unit,label,lo=0){
   const dpr=devicePixelRatio||1, W=canvas.clientWidth, H=canvas.clientHeight;
   if(canvas.width!==W*dpr||canvas.height!==H*dpr){canvas.width=W*dpr;canvas.height=H*dpr}
   const ctx=canvas.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
   if(!pts.length){tip.style.display='none';return false}
-  const L=52,R=14,T=10,B=26, peak=pts.reduce((m,p)=>Math.max(m,p[1]),0), step=niceStep(peak*1.15||1,4);
-  const top=Math.ceil((peak*1.1||1)/step)*step;
-  const x=t=>L+(t-t0)/(t1-t0||1)*(W-L-R), y=v=>T+(1-v/top)*(H-T-B);
+  const L=52,R=14,T=10,B=26, peak=pts.reduce((m,p)=>Math.max(m,p[1]),0), step=niceStep((peak-lo)*1.15||1,4);
+  const top=lo+Math.ceil(((peak-lo)*1.1||1)/step)*step;
+  const x=t=>L+(t-t0)/(t1-t0||1)*(W-L-R), y=v=>T+(1-(v-lo)/(top-lo))*(H-T-B);
   ctx.font='12px system-ui,"Segoe UI",sans-serif'; ctx.lineWidth=1;
   ctx.fillStyle=css('--muted'); ctx.strokeStyle=css('--grid'); ctx.textBaseline='middle'; ctx.textAlign='right';
   const dec=Math.max(0,-Math.floor(Math.log10(step))+(String(step/10**Math.floor(Math.log10(step))).includes('.')?1:0));
-  for(let i=0;i*step<=top+step/2;i++){const yy=Math.round(y(i*step))+.5;
-    ctx.beginPath();ctx.moveTo(L,yy);ctx.lineTo(W-R,yy);ctx.stroke();ctx.fillText((i*step).toFixed(dec),L-8,yy)}
+  for(let i=0;lo+i*step<=top+step/2;i++){const yy=Math.round(y(lo+i*step))+.5;
+    ctx.beginPath();ctx.moveTo(L,yy);ctx.lineTo(W-R,yy);ctx.stroke();ctx.fillText((lo+i*step).toFixed(dec),L-8,yy)}
   ctx.textBaseline='alphabetic';
   const ticks=Math.max(2,Math.floor((W-L-R)/130));
   for(let i=0;i<=ticks;i++){const t=t0+(t1-t0)*i/ticks;
@@ -200,6 +212,57 @@ function showDose(id,unitId,usv){
   $(id).textContent=v.toFixed(v<1?4:v<100?3:1); $(unitId).textContent=u;
 }
 const duration=s=>s>=86400?`${s/86400|0} d ${(s/3600|0)%24} h`:s>=3600?`${s/3600|0} h ${(s/60|0)%60} min`:`${s/60|0} min ${s%60|0} s`;
+
+// ---- battery ----
+let volts=[], battHover=null; // [time, voltage]
+
+// Charge in percent: empty where Rad Pro switches off, then its indicator thresholds, full as charged
+const CHARGE=[[3.0,0],[3.527,20],[3.646,40],[3.839,60],[3.982,80],[4.17,100]];
+function charge(v){
+  if(v<=CHARGE[0][0])return 0;
+  for(let i=1;i<CHARGE.length;i++)if(v<=CHARGE[i][0]){const [v0,p0]=CHARGE[i-1],[v1,p1]=CHARGE[i];return p0+(p1-p0)*(v-v0)/(v1-v0)}
+  return 100;
+}
+
+// Seconds left, from a straight-line fit of the charge over the last two hours.
+// Null until the fall is clearly larger than the noise of the readings.
+function remaining(samples){
+  if(!samples.length)return null;
+  const end=samples[samples.length-1][0], s=samples.filter(p=>p[0]>=end-7200), n=s.length;
+  if(n<30||end-s[0][0]<600)return null;
+  const mean=f=>s.reduce((a,p)=>a+f(p),0)/n;
+  const fit=y=>{const mt=mean(p=>p[0]), my=mean(y), sxx=s.reduce((a,p)=>a+(p[0]-mt)**2,0);
+    const slope=s.reduce((a,p)=>a+(p[0]-mt)*(y(p)-my),0)/sxx;
+    const error=Math.sqrt(s.reduce((a,p)=>a+(y(p)-my-slope*(p[0]-mt))**2,0)/(n-2)/sxx);
+    return {slope,error,now:my+slope*(end-mt)}};
+  const v=fit(p=>p[1]), c=fit(p=>charge(p[1]));
+  if(-v.slope*(end-s[0][0])<0.008||-v.slope<4*v.error||c.slope>=0)return null;
+  return Math.max(0,c.now)/-c.slope;
+}
+
+function battery(volt){
+  // a rise means it was charged in between, so the older readings say nothing about the drain
+  if(volts.length&&volt>volts[volts.length-1][1]+0.02)volts=[];
+  volts.push([Date.now()/1000,volt]); if(volts.length>8640)volts.shift();
+}
+
+function battText(){
+  if(!status.connected)return '\u00a0';
+  if(!bleDevice)return 'On USB power';
+  const left=remaining(volts);
+  if(left==null)return 'Estimating time remaining…';
+  const h=left/3600;
+  return h>=48?'Over 2 days remaining':h>=10?`About ${Math.round(h)} h remaining`:h>=1?`About ${Math.round(h*2)/2} h remaining`:'Under 1 h remaining';
+}
+
+function drawBattery(){
+  $('battNote').textContent=battText();
+  if($('battCard').hidden)return;
+  const t1=volts.length?volts[volts.length-1][0]:0, t0=volts.length?Math.min(volts[0][0],t1-60):0;
+  const low=volts.reduce((m,p)=>Math.min(m,p[1]),9);
+  plot($('b'),$('battTip'),volts.map((p,i)=>[p[0],p[1],i>0&&p[0]-volts[i-1][0]>25]),t0,t1,battHover,
+    v=>v.toFixed(3),'V',clock,Math.floor((low-0.02)*20)/20);
+}
 
 // ---- device memory (Rad Pro data log: time and tube pulse count) ----
 let history=[], memRange=0, memHover=null;
@@ -280,7 +343,7 @@ function showStatus(){
 function setStatus(patch){Object.assign(status,patch);showStatus();render()}
 
 let pending=false;
-function render(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;tiles();draw();drawMemory();$('dlBtn').disabled=!data.length;
+function render(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;tiles();draw();drawMemory();drawBattery();$('dlBtn').disabled=!data.length;
   $('memBtn').disabled=!status.connected||status.reading; $('memBtn').textContent=status.reading?'Reading…':history.length?'Read again':'Read memory';})}
 
 for(const id of ['metric','range'])$(id).onclick=e=>{const b=e.target.closest('button');if(!b)return;
@@ -399,13 +462,15 @@ async function session(){
     const id=(await ask('GET deviceId')).split(';');
     setStatus({device:id.slice(0,2).join(' · '),tube:await ask('GET tubeType'),
       sensitivity:+await ask('GET tubeSensitivity'),battery:+await ask('GET deviceBatteryVoltage'),connected:true,error:null});
+    battery(status.battery);
     deadTime=+await ask('GET tubeDeadTimeCompensation')||0;
     let due=performance.now();
     for(let n=1;wanted;n++){
       const cpm=+await ask('GET tubeRate'), count=+await ask('GET tubePulseCount');
       record(Date.now()/1000,cpm,count);
       if(n%5===0)flushLog();
-      if(n%30===0)setStatus({battery:+await ask('GET deviceBatteryVoltage'),sensitivity:+await ask('GET tubeSensitivity')});
+      if(n%10===0){const v=+await ask('GET deviceBatteryVoltage'); battery(v); setStatus({battery:v})}
+      if(n%30===0)setStatus({sensitivity:+await ask('GET tubeSensitivity')});
       if(memWanted){memWanted=false; await readMemory(); due=performance.now()}
       due+=1000; await sleep(Math.max(0,due-performance.now()));
     }
@@ -477,7 +542,7 @@ function download(name,parts){
 $('dlBtn').onclick=()=>download(fileName(),[HEADER,...data.map(csvRow)]);
 function begin(device){
   // readings from a different connection must not mix into the session average or the memory view
-  bleDevice=device; recent=[]; data=[]; history=[]; $('memBody').hidden=$('memRange').hidden=$('memCsv').hidden=true;
+  bleDevice=device; recent=[]; data=[]; history=[]; volts=[]; $('memBody').hidden=$('memRange').hidden=$('memCsv').hidden=true;
   status.device=null; wanted=true; showStatus(); run();
 }
 $('connectBtn').onclick=async()=>{
@@ -497,6 +562,12 @@ $('memRange').onclick=e=>{const b=e.target.closest('button');if(!b)return;
 $('m').onpointermove=e=>{memHover=e.offsetX;render()};
 $('m').onpointerleave=()=>{memHover=null;render()};
 new ResizeObserver(render).observe($('m'));
+const toggleBattery=()=>{const show=$('battCard').hidden;$('battCard').hidden=!show;$('battTile').setAttribute('aria-expanded',show);render()};
+$('battTile').onclick=toggleBattery;
+$('battTile').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleBattery()}};
+$('b').onpointermove=e=>{battHover=e.offsetX;render()};
+$('b').onpointerleave=()=>{battHover=null;render()};
+new ResizeObserver(render).observe($('b'));
 $('memCsv').onclick=()=>{
   const s=status.sensitivity; let total=0;
   download(`radlog-memory-${fileName().slice(7)}`,['time,interval_s,pulses,cpm,usv_per_h,accumulated_dose_usv\r\n',...history.map(h=>{

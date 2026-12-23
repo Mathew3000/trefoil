@@ -4,7 +4,7 @@
 
 A single-page viewer for Geiger counters running [Rad Pro](https://github.com/Gissio/radpro):
 live dose rate with its 95 % confidence interval, average and accumulated dose since connecting, a graph,
-CSV logging, and the history from the counter's own data log with the dose it adds up to.
+a battery graph with a rough time-remaining estimate (on battery, over Bluetooth), CSV logging, and the history from the counter's own data log with the dose it adds up to.
 It runs entirely in the browser over Web Serial or Web Bluetooth; no data is sent anywhere.
 
 **Needs** Chrome or Edge on a desktop computer, served over HTTPS (GitHub Pages works) or from localhost.
